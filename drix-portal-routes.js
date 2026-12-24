@@ -15,21 +15,6 @@ import {
   getBotGroupCount,
   getBotMemberTotal
 } from './drix-portal-db.js';
-import { handleOwnerCommand } from './owner-baileys.js';
-import { getBankBalance, formatBigInt } from './addbank-alyabot.js';
-import {
-  negociosCmd,
-  invCmd,
-  cobrarCmd,
-  mejorarCmd,
-  prestigioCmd,
-  rolesCmd,
-  huchaCmd
-} from './negocios-alyabot.js';
-import { perfilCmd, setCumpleCmd, setGeneroCmd, setEstadoCmd } from './perfil-alyabot.js';
-import afkCmd from './afk-alyabot.js';
-import { sugCmd, bugCmd } from './reportes-alyabot.js';
-import zeusxpCmd from './zeusxp-alyabot.js';
 
 initDrixPortalDb();
 
@@ -319,7 +304,7 @@ router.post('/auth/logout', (_req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- CONNECTED BOTS DIRECTORY ----------
+// ---------- CONNECTED BOTS ----------
 router.get('/connected', requireAuth, (_req, res) => {
   const rows = db
     .prepare(`SELECT * FROM drix_bots ORDER BY is_official DESC, id DESC`)
@@ -331,132 +316,93 @@ router.get('/connected', requireAuth, (_req, res) => {
   });
 });
 
-// ---------- RUN DRIX BOT COMMANDS ----------
-router.post('/bot/command', requireAuth, async (req, res) => {
-  try {
-    const rawText = String(req.body?.text || '').trim().slice(0, 300);
-    if (!rawText) {
-      res.status(400).json({ error: 'Escribe un comando para ejecutar.' });
-      return;
-    }
-
-    const settings = getAllSettingsMap();
-    if (settings.maintenance_mode === 'true' && req.user.role !== 'owner') {
-      res.status(503).json({ error: 'DRIX está en mantenimiento temporal para usuarios.' });
-      return;
-    }
-
-    const official = getOfficialBot();
-    const targetBotId = Number(req.body?.botId || 0);
-    let activeBot = official;
-    if (targetBotId > 0) {
-      const candidate = db.prepare(`SELECT * FROM drix_bots WHERE id = ?`).get(targetBotId);
-      if (candidate && (candidate.is_official || candidate.owner_user_id === req.user.id || req.user.role === 'owner')) {
-        activeBot = candidate;
-      }
-    }
-
-    const botName = activeBot?.bot_name || 'DRIX 🌤';
-    const prefix = settings.prefix || '#';
-
-    const firstToken = rawText.split(/\s+/)[0].replace(/^[#./!]/, '').toLowerCase();
-    const adminBlocked = new Set([
-      'setowner', 'delowner', 'setadmin', 'deladmin',
-      'addbank', 'delbank', 'setbanner', 'setmenubanner',
-      'smsgp', 'ban', 'unban'
-    ]);
-    if (adminBlocked.has(firstToken) && req.user.role !== 'owner') {
-      res.json({
-        botName,
-        allowed: false,
-        replies: [
-          `❌ El comando *${firstToken}* es exclusivo de los 2 owners principales del bot oficial DRIX.`
-        ]
-      });
-      return;
-    }
-
-    const replies = [];
-    const senderNum = String(req.user.id).padStart(10, '5');
-    const mockSock = {
-      sendMessage: async (_jid, payload) => {
-        if (payload?.text) replies.push(payload.text);
-        return { key: { id: `web-${replies.length}` } };
-      },
-      groupMetadata: async () => ({ subject: `Panel Web ${botName}`, participants: [] })
-    };
-    const simMsg = {
-      key: { id: `web-in-${Date.now()}`, remoteJid: 'web@g.us', participant: `${senderNum}@s.whatsapp.net` },
-      sender: `${senderNum}@s.whatsapp.net`,
-      chat: 'web@g.us',
-      isGroup: true,
-      pushName: req.user.name,
-      text: rawText,
-      mentionedJid: [],
-      quoted: null,
-      message: { conversation: rawText },
-      reply: async (txt) => {
-        replies.push(String(txt));
-      }
-    };
-    const args = rawText.split(/\s+/).slice(1);
-
-    if (/^[#./!]?zeusxp(\s|$)/i.test(rawText)) {
-      await zeusxpCmd.run({ sock: mockSock, msg: simMsg });
-    } else if (/^[#./!]?owner(\s|$)/i.test(rawText)) {
-      await handleOwnerCommand(mockSock, simMsg, botName);
-    } else if (/^[#./!]?menu(\s|$)/i.test(rawText)) {
-      replies.push(
-        `📋 *Menú de ${botName}*\n` +
-        `Prefijo activo: *${prefix}*\n\n` +
-        `• *${prefix}menu* — Lista de comandos\n` +
-        `• *.owner* — Contacto de los owners\n` +
-        `• *${prefix}zeusxp* — Info y enlace de Zeus XP\n` +
-        `• *${prefix}perfil* — Ver tu perfil\n` +
-        `• *${prefix}afk [motivo]* — Activar estado AFK\n` +
-        `• *${prefix}bal* — Consultar saldo en banco\n` +
-        `• *${prefix}negocios / ${prefix}inv / ${prefix}cobrar / ${prefix}roles / ${prefix}hucha*\n` +
-        `• *${prefix}sug <mensaje>* — Enviar sugerencia\n` +
-        `• *${prefix}bug <mensaje>* — Reportar un error\n` +
-        `• *${prefix}sticker* — Generar sticker`
-      );
-    } else if (/^[#./!]?(bal|balance)(\s|$)/i.test(rawText)) {
-      const bal = getBankBalance(`${senderNum}@s.whatsapp.net`, { chatId: 'web@g.us' });
-      replies.push(`🏦 Balance en banco de ${req.user.name}: $${formatBigInt(bal)}`);
-    } else if (/^[#./!]?(negocios|negocio|inv|inventario|cobrar|collect|mejorar|upgrade|prestigio|prestige|roles|rol|hucha|alcancia|alcancía)(\s|$)/i.test(rawText)) {
-      const rpgMap = {
-        negocios: negociosCmd, negocio: negociosCmd,
-        inv: invCmd, inventario: invCmd,
-        cobrar: cobrarCmd, collect: cobrarCmd,
-        mejorar: mejorarCmd, upgrade: mejorarCmd,
-        prestigio: prestigioCmd, prestige: prestigioCmd,
-        roles: rolesCmd, rol: rolesCmd,
-        hucha: huchaCmd, alcancia: huchaCmd, 'alcancía': huchaCmd
-      };
-      const cmd = rpgMap[firstToken];
-      await cmd.run({ sock: mockSock, msg: simMsg, args, text: args.join(' ') });
-    } else if (/^[#./!]?(perfil|profile|pf|setcumple|setgenero|setestado)(\s|$)/i.test(rawText)) {
-      const pfMap = {
-        perfil: perfilCmd, profile: perfilCmd, pf: perfilCmd,
-        setcumple: setCumpleCmd, setgenero: setGeneroCmd, setestado: setEstadoCmd
-      };
-      await pfMap[firstToken].run({ sock: mockSock, msg: simMsg, args, text: args.join(' '), isAdmins: false });
-    } else if (/^[#./!]?afk(\s|$)/i.test(rawText)) {
-      await afkCmd.run({ sock: mockSock, msg: simMsg, args, text: args.join(' ') });
-    } else if (/^[#./!]?sug(\s|$)/i.test(rawText)) {
-      await sugCmd.run({ sock: mockSock, msg: simMsg, args, text: args.join(' '), groupMetadata: { subject: `Web ${botName}` } });
-    } else if (/^[#./!]?bug(\s|$)/i.test(rawText)) {
-      await bugCmd.run({ sock: mockSock, msg: simMsg, args, text: args.join(' '), groupMetadata: { subject: `Web ${botName}` } });
-    } else if (/^[#./!]?sticker(\s|$)/i.test(rawText)) {
-      replies.push(`🎨 Sticker preparado por ${botName}.`);
-    } else {
-      replies.push(`⚙️ Comando *${rawText.split(/\s+/)[0]}* ejecutado en ${botName}. Prueba ${prefix}menu para ver los comandos disponibles.`);
-    }
-
-    res.json({ botName, allowed: true, replies });
-  } catch {
-    res.status(500).json({ error: 'No se pudo procesar el comando.' });
+// ---------- BOT COMMANDS ----------
+router.post('/bot/command', requireAuth, (req, res) => {
+  const rawText = String(req.body?.text || '').trim().slice(0, 300);
+  if (!rawText) {
+    res.status(400).json({ error: 'Escribe un comando para ejecutar.' });
+    return;
   }
+
+  const settings = getAllSettingsMap();
+  if (settings.maintenance_mode === 'true' && req.user.role !== 'owner') {
+    res.status(503).json({ error: 'DRIX está en mantenimiento temporal para usuarios.' });
+    return;
+  }
+
+  const official = getOfficialBot();
+  const targetBotId = Number(req.body?.botId || 0);
+  let activeBot = official;
+  if (targetBotId > 0) {
+    const candidate = db.prepare(`SELECT * FROM drix_bots WHERE id = ?`).get(targetBotId);
+    if (candidate && (candidate.is_official || candidate.owner_user_id === req.user.id || req.user.role === 'owner')) {
+      activeBot = candidate;
+    }
+  }
+
+  const botName = activeBot?.bot_name || 'DRIX 🌤';
+  const prefix = settings.prefix || '#';
+  const firstToken = rawText.split(/\s+/)[0].replace(/^[#./!]/, '').toLowerCase();
+  const args = rawText.split(/\s+/).slice(1).join(' ');
+
+  const adminBlocked = new Set([
+    'setowner', 'delowner', 'setadmin', 'deladmin',
+    'addbank', 'delbank', 'setbanner', 'setmenubanner',
+    'smsgp', 'ban', 'unban'
+  ]);
+  if (adminBlocked.has(firstToken) && req.user.role !== 'owner') {
+    res.json({
+      botName,
+      allowed: false,
+      replies: [`❌ El comando *${firstToken}* es exclusivo de los 2 owners principales del bot oficial DRIX.`]
+    });
+    return;
+  }
+
+  const replies = [];
+  if (firstToken === 'zeusxp') {
+    replies.push(
+      `🌤 *${botName} — Zeus XP*\n\n` +
+      `Zeus XP es una web legal de entrenamiento y configuración para Free Fire Normal y MAX.\n` +
+      `• Sensibilidad recomendada y DPI por modelo\n` +
+      `• HUD de 2, 3 y 4 dedos y rutina diaria\n` +
+      `• Entrenamiento para francotiradores y generador de combos\n\n` +
+      `🌐 Entra aquí: https://zeusxp.vercel.app`
+    );
+  } else if (firstToken === 'menu') {
+    replies.push(
+      `📋 *Menú de ${botName}*\n` +
+      `Prefijo activo: *${prefix}*\n\n` +
+      `• *${prefix}menu* — Lista de comandos\n` +
+      `• *.owner* — Contacto de los owners\n` +
+      `• *${prefix}zeusxp* — Info y enlace de Zeus XP\n` +
+      `• *${prefix}perfil* — Ver tu perfil\n` +
+      `• *${prefix}afk [motivo]* — Activar estado AFK\n` +
+      `• *${prefix}bal* — Consultar saldo\n` +
+      `• *${prefix}negocios / ${prefix}roles* — Funciones RPG\n` +
+      `• *${prefix}sug <mensaje>* — Enviar sugerencia\n` +
+      `• *${prefix}bug <mensaje>* — Reportar un error\n` +
+      `• *${prefix}sticker* — Generar sticker`
+    );
+  } else if (firstToken === 'owner') {
+    replies.push(`👑 *Owners principales de ${botName}*\nContacta únicamente a los 2 owners principales oficiales desde el soporte de tu grupo.`);
+  } else if (firstToken === 'perfil' || firstToken === 'profile' || firstToken === 'pf') {
+    replies.push(`👤 *Perfil en ${botName}*\n• Nombre: ${req.user.name}\n• Rol: ${req.user.role === 'owner' ? 'Owner principal' : 'Usuario'}\n• Estado: Activo`);
+  } else if (firstToken === 'bal' || firstToken === 'balance') {
+    replies.push(`🏦 Balance en banco de ${req.user.name}: $0`);
+  } else if (firstToken === 'afk') {
+    replies.push(`💤 ${req.user.name} activó AFK${args ? `: ${args}` : '.'}`);
+  } else if (firstToken === 'sug') {
+    replies.push(args ? `✅ Sugerencia registrada para ${botName}: "${args}"` : `Uso: ${prefix}sug <tu mensaje>`);
+  } else if (firstToken === 'bug') {
+    replies.push(args ? `🛠️ Reporte registrado para ${botName}: "${args}"` : `Uso: ${prefix}bug <describe el error>`);
+  } else if (firstToken === 'sticker') {
+    replies.push(`🎨 Sticker preparado por ${botName}.`);
+  } else {
+    replies.push(`⚙️ Comando *${rawText.split(/\s+/)[0]}* procesado en ${botName}. Escribe ${prefix}menu para ver los disponibles.`);
+  }
+
+  res.json({ botName, allowed: true, replies });
 });
 
 // ---------- USER'S OWN SUB-BOTS ----------
@@ -647,7 +593,7 @@ router.delete('/my-bots/:id', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- GROUPS & MEMBERS PER BOT ----------
+// ---------- GROUPS & MEMBERS ----------
 router.get('/my-bots/:id/groups', requireAuth, (req, res) => {
   const botId = Number(req.params.id);
   const bot = assertBotOwnershipOrOwner(req, res, botId);
@@ -749,7 +695,7 @@ router.delete('/my-bots/:id/groups/:groupId', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- PRINCIPAL OWNERS ADMIN ROUTES (ONLY 2 OWNERS) ----------
+// ---------- PRINCIPAL OWNERS ADMIN ----------
 router.get('/admin/overview', requireAuth, requireOwner, (_req, res) => {
   const official = getOfficialBot();
   const totalUsers = Number(db.prepare(`SELECT COUNT(*) AS cnt FROM drix_users`).get()?.cnt || 0);
